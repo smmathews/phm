@@ -1,0 +1,619 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>PHM hybrid — A/B review</title>
+<style>
+  :root { --space:#3c96ff; --earth:#ffaa28; --bg:#0b0b0b; }
+  html,body { margin:0; height:100%; background:var(--bg); color:#e8e8e8;
+              font:13px/1.35 ui-monospace,Consolas,monospace; overflow:hidden; }
+  #stage { position:relative; width:100%; height:calc(100vh - 178px); background:#0b0b0b;
+           display:flex; align-items:center; justify-content:center; }
+  /* violet box = the true 16:9 canvas.  Bars inside it are the film's;
+     anything outside it is page background. */
+  #frame { position:relative; background:#000; outline:3px solid #9b5cff;
+           box-shadow:0 0 0 1px #3a1a63, 0 0 26px rgba(150,80,255,.30); }
+  #frame video { position:absolute; inset:0; width:100%; height:100%; object-fit:contain; }
+  .hidden { visibility:hidden; }
+  #hud { position:absolute; left:10px; top:8px; padding:5px 9px; background:rgba(0,0,0,.78);
+         border-radius:4px; font-size:17px; letter-spacing:.5px; }
+  #pend { position:absolute; left:10px; bottom:10px; padding:4px 9px; background:rgba(0,0,0,.78);
+          border-radius:4px; font-size:14px; color:#cfc; display:none; }
+  #pend b { color:#ffd45e; }
+  #state { position:absolute; right:10px; top:8px; padding:4px 8px; background:rgba(0,0,0,.72);
+           border-radius:4px; }
+  b.s { color:var(--space); } b.e { color:var(--earth); }
+  #warn { position:absolute; left:50%; top:10px; transform:translateX(-50%);
+          padding:3px 10px; border-radius:4px; background:#7a1f1f; color:#fff; display:none; }
+  #flash { position:absolute; left:50%; bottom:12px; transform:translateX(-50%);
+           padding:4px 12px; border-radius:4px; background:#1d4f2a; color:#c8ffd8; display:none; }
+  #bar { position:absolute; left:0; right:0; bottom:0; height:178px; padding:8px 14px;
+         box-sizing:border-box; background:#121212; border-top:1px solid #262626; }
+  #scrub { width:100%; margin:2px 0 4px; }
+  #ticks { position:relative; height:12px; margin-top:-10px; pointer-events:none; }
+  .tick { position:absolute; top:0; width:2px; height:12px; }
+  .row { display:flex; gap:10px; align-items:center; flex-wrap:wrap; margin-top:6px; }
+  button { background:#222; color:#ddd; border:1px solid #3a3a3a; border-radius:4px;
+           padding:4px 9px; font:inherit; cursor:pointer; }
+  button:hover { background:#2e2e2e; }
+  button.on { background:#2b5f9e; border-color:#4a86cf; color:#fff; }
+  button.save { background:#1d5c33; border-color:#2f8c50; color:#eaffef; font-weight:bold; }
+  #status { color:#9ad; margin-left:auto; }
+  #snaps { background:#1b1b1b; color:#ddd; border:1px solid #3a3a3a; border-radius:4px;
+           padding:3px 6px; font:inherit; max-width:260px; }
+  #marks { position:absolute; right:14px; bottom:12px; width:470px; max-height:140px;
+           overflow:auto; background:#0e0e0e; border:1px solid #2a2a2a; border-radius:4px;
+           padding:5px; font-size:12px; }
+  .mk { padding:2px 3px; border-bottom:1px solid #1a1a1a; white-space:nowrap;
+        cursor:pointer; border-radius:3px; }
+  .mk:hover { background:#1e1e1e; }
+  .mk .num { color:#666; }
+  .mk.now { background:#1c2632; }
+  .mk button { padding:0 5px; font-size:11px; }
+  kbd { background:#2a2a2a; border:1px solid #444; border-radius:3px; padding:0 4px; }
+  #help { position:absolute; left:14px; bottom:12px; color:#8d8d8d; font-size:12px;
+          width:calc(100% - 500px); line-height:1.7; }
+  #ta { position:absolute; left:14px; top:44px; width:calc(100% - 28px); height:calc(100% - 100px);
+        background:#000; color:#6f6; border:1px solid #333; display:none; font:12px monospace; }
+</style>
+</head>
+<body>
+<div id="stage">
+  <div id="frame">
+    <video id="A" playsinline preload="auto"></video>
+    <video id="B" playsinline preload="auto" class="hidden"></video>
+    <div id="hud">--:--.--- <span id="fr">f0</span></div>
+    <div id="pend"></div>
+    <div id="state">auto: <b id="auto" class="s">SPACE</b> &nbsp;|&nbsp; showing: <b id="show" class="s">disc2</b></div>
+  </div>
+  <div id="warn">MISMATCH — picture disagrees with the mark · press 1 or 2 to set this segment</div>
+  <div id="flash"></div>
+  <textarea id="ta" spellcheck="false"></textarea>
+</div>
+<div id="bar">
+  <input id="scrub" type="range" min="0" max="1000" value="0" step="1">
+  <div id="ticks"></div>
+  <div class="row">
+    <button id="rev">&#9664; Reverse (J)</button>
+    <button id="play">Play (Space)</button>
+    <button id="toggle">Switch disc (V)</button>
+    <button id="follow">Play as marked (P)</button>
+    <button id="flip">Flip mark (F)</button>
+    <button class="sp" data-r="0.05">0.05×</button>
+    <button class="sp" data-r="0.1">0.1×</button>
+    <button class="sp" data-r="0.25">0.25×</button>
+    <button class="sp on" data-r="1">1×</button>
+    <button class="sp" data-r="2">2×</button>
+    <button class="sp" data-r="4">4×</button>
+    <button id="save" class="save">Save (S)</button>
+    <select id="snaps" title="saved versions"></select>
+    <button id="restore">Restore</button>
+    <button id="copy">Export CSV</button>
+    <button id="loadfile">Import CSV…</button>
+    <input id="file" type="file" accept=".csv,text/csv" style="display:none">
+    <button id="reload">Reset to EDL</button>
+    <span id="status">loading…</span>
+  </div>
+  <div id="help">
+    <kbd>B</kbd> split at playhead &nbsp;·&nbsp; <kbd>1</kbd> segment = disc1(Earth) &nbsp;·&nbsp;
+    <kbd>2</kbd> segment = disc2(space) &nbsp;·&nbsp; <kbd>F</kbd> flip segment &nbsp;·&nbsp;
+    <kbd>,</kbd><kbd>.</kbd> nudge nearest boundary ±1 frame (<kbd>Shift</kbd> ±10) &nbsp;·&nbsp;
+    <kbd>M</kbd> merge with next &nbsp;·&nbsp; <kbd>Backspace</kbd> undo<br>
+    <kbd>J</kbd>/<kbd>K</kbd>/<kbd>L</kbd> reverse/pause/play &nbsp;·&nbsp;
+    <kbd>V</kbd> switch disc &nbsp;·&nbsp; <kbd>P</kbd> play as marked &nbsp;·&nbsp;
+    <kbd>−</kbd>/<kbd>=</kbd> speed &nbsp;·&nbsp; <kbd>G</kbd> goto &nbsp;·&nbsp; <kbd>S</kbd> save in browser
+  </div>
+  <div id="marks"></div>
+</div>
+<script>
+const FPS = 24000/1001;
+const EDLCFG = /*__EDL__*/ null;
+const VIDEOS = { disc1: "d1_360p.mp4", disc2: "d2_360p.mp4" };
+const TOTAL = EDLCFG.frames;
+const SERVED = location.protocol.startsWith('http');
+const A = document.getElementById('A'), B = document.getElementById('B');
+A.src = VIDEOS.disc1; B.src = VIDEOS.disc2;
+const $ = id => document.getElementById(id);
+
+let showing = 'disc2', rate = 1, followMarks = false, lastSeg = -2;
+let marks = [];          // [{a,b,kind}] ordered, covering [0, TOTAL-1]
+let history = [];
+let dirty = false;
+
+const frameOf = t => Math.round(t * FPS);
+const timeOf  = f => f / FPS;
+const tc = f => { const s = f/FPS, h = Math.floor(s/3600), m = Math.floor((s%3600)/60);
+                  return `${h}:${String(m).padStart(2,'0')}:${(s%60).toFixed(3).padStart(6,'0')}`; };
+
+// ---------- the EDL is the seed map -------------------------------------
+function edlKind(frame) {
+  for (const s of EDLCFG.segments) if (frame >= s.start_frame && frame <= s.end_frame)
+    return { kind: s.kind === 'space' ? 'space' : 'earth', source: s.source };
+  return { kind: 'space', source: 'disc2' };
+}
+function seedFromEDL() {
+  marks = EDLCFG.segments.map(s => ({ a: s.start_frame, b: s.end_frame,
+                                      kind: s.kind === 'space' ? 'space' : 'earth' }));
+  marks.sort((x,y) => x.a - y.a);
+}
+function fillGaps() {
+  const out = []; let cursor = 0;
+  for (const m of marks.sort((x,y)=>x.a-y.a)) {
+    if (m.a > cursor) out.push({ a: cursor, b: m.a - 1, kind: edlKind(cursor).kind });
+    out.push(m); cursor = Math.max(cursor, m.b + 1);
+  }
+  if (cursor < TOTAL) out.push({ a: cursor, b: TOTAL - 1, kind: edlKind(cursor).kind });
+  marks = out;
+}
+function markAt(frame) {
+  let lo = 0, hi = marks.length - 1;
+  while (lo <= hi) { const m = (lo+hi)>>1;
+    if (frame < marks[m].a) hi = m-1; else if (frame > marks[m].b) lo = m+1; else return marks[m]; }
+  return null;
+}
+function pushHistory() { history.push(JSON.parse(JSON.stringify(marks))); if (history.length > 100) history.shift(); dirty = true; }
+
+// ---------- segment editing ---------------------------------------------
+// The mark list IS the edit: a contiguous partition of the timeline.  You carve
+// it with SPLIT, assign each piece a disc, and nudge the boundaries to the exact
+// frame.  Everything stays a clean partition - no gaps, no overlaps.
+function markIndexAt(frame) {
+  let lo = 0, hi = marks.length - 1;
+  while (lo <= hi) { const m = (lo+hi)>>1;
+    if (frame < marks[m].a) hi = m-1; else if (frame > marks[m].b) lo = m+1; else return m; }
+  return -1;
+}
+function splitAt() {
+  const f = frameOf(A.currentTime), i = markIndexAt(f);
+  if (i < 0) return;
+  const m = marks[i];
+  if (f <= m.a || f > m.b) { flash('move into a segment to split it'); return; }
+  pushHistory();
+  marks.splice(i, 1, { a: m.a, b: f - 1, kind: m.kind }, { a: f, b: m.b, kind: m.kind });
+  drawMarks(); refresh(); setStatus(); flash(`split at f${f} (${tc(f)})`);
+}
+function assignAt(kind) {
+  const f = frameOf(A.currentTime), i = markIndexAt(f);
+  if (i < 0) return;
+  pushHistory();
+  marks[i].kind = kind;
+  drawMarks(); refresh(); setStatus(); flash(`this segment -> ${kind === 'space' ? 'disc2 (space)' : 'disc1 (Earth)'}`);
+}
+function flipAt() {
+  const f = frameOf(A.currentTime), i = markIndexAt(f);
+  if (i < 0) return;
+  pushHistory();
+  marks[i].kind = marks[i].kind === 'space' ? 'earth' : 'space';
+  drawMarks(); refresh(); setStatus(); flash(`flipped -> ${marks[i].kind}`);
+}
+function nudge(dir, step) {
+  const f = frameOf(A.currentTime), i = markIndexAt(f);
+  if (i < 0) { flash('no segment here'); return; }
+  const m = marks[i];
+  const useStart = Math.abs(f - m.a) <= Math.abs(f - (m.b + 1));
+  if (useStart) {
+    if (i === 0) { flash('this is the first frame of the film'); return; }
+    const prev = marks[i-1], p = m.a + dir * step;
+    if (p <= prev.a || p > m.b) { flash('cannot move boundary further'); return; }
+    pushHistory(); m.a = p; prev.b = p - 1;
+    flash(`boundary -> f${p} (${tc(p)})`);
+  } else {
+    if (i === marks.length - 1) { flash('this is the last frame of the film'); return; }
+    const next = marks[i+1], p = m.b + 1 + dir * step;
+    if (p <= m.a || p > next.b + 1) { flash('cannot move boundary further'); return; }
+    pushHistory(); m.b = p - 1; next.a = p;
+    flash(`boundary -> f${p} (${tc(p)})`);
+  }
+  drawMarks(); refresh(); setStatus();
+}
+function mergeNext() {
+  const i = markIndexAt(frameOf(A.currentTime));
+  if (i < 0 || i === marks.length - 1) { flash('nothing to merge into'); return; }
+  pushHistory();
+  marks[i].b = marks[i+1].b;
+  marks.splice(i+1, 1);
+  drawMarks(); refresh(); setStatus(); flash('merged with next');
+}
+function tidy() {                         // collapse adjacent same-kind segments
+  const out = [];
+  for (const m of marks) {
+    const last = out[out.length-1];
+    if (last && last.kind === m.kind && last.b + 1 === m.a) last.b = m.b;
+    else out.push({ a: m.a, b: m.b, kind: m.kind });
+  }
+  marks = out;
+}
+function seekSeg(dir) {
+  const f = frameOf(A.currentTime), i = markIndexAt(f);
+  const j = Math.max(0, Math.min(marks.length - 1, i + dir));
+  if (j !== i) { stopReverse(); seekBoth(marks[j].a); }
+}
+
+// ---------- reverse jog (browsers cannot play negative) ------------------
+let revTimer = null, revAcc = 0, revLast = 0;
+function stopReverse() {
+  if (revTimer) { clearInterval(revTimer); revTimer = null; }
+  $('rev').classList.remove('on');
+}
+function startReverse() {
+  stopReverse();
+  A.pause(); B.pause();
+  $('rev').classList.add('on');
+  revAcc = 0; revLast = performance.now();
+  revTimer = setInterval(() => {
+    const now = performance.now();
+    const dt = Math.min(0.25, (now - revLast) / 1000); revLast = now;
+    revAcc += dt * rate * FPS;
+    const steps = Math.floor(revAcc);
+    if (steps > 0) {
+      revAcc -= steps;
+      const f = frameOf(A.currentTime);
+      if (f <= 0) { stopReverse(); return; }
+      seekBoth(Math.max(0, f - steps));
+      refresh();                     // seeks coalesce; keep the HUD honest
+    }
+  }, 30);
+}
+function stopForward() { A.pause(); }
+
+// ---------- video sync ---------------------------------------------------
+function seekBoth(f) { const t = timeOf(Math.max(0, Math.min(TOTAL-1, f))); A.currentTime = t; B.currentTime = t; }
+function hardSync() { if (Math.abs(A.currentTime - B.currentTime) > 0.05) B.currentTime = A.currentTime; }
+A.addEventListener('seeking', hardSync);
+A.addEventListener('seeked', () => { hardSync(); refresh(); });
+A.addEventListener('play', () => { B.currentTime = A.currentTime; B.playbackRate = rate; B.play(); });
+A.addEventListener('pause', () => B.pause());
+A.addEventListener('ratechange', () => { B.playbackRate = A.playbackRate; });
+function loop() {
+  if (!A.paused) {
+    if (Math.abs(A.currentTime - B.currentTime) > 0.12) B.currentTime = A.currentTime;
+    refresh();
+  }
+  requestAnimationFrame(loop);
+}
+requestAnimationFrame(loop);
+
+function refresh() {
+  const f = Math.max(0, Math.min(TOTAL-1, frameOf(A.currentTime)));
+  // live IN/OUT readout so the exact frames being committed are always visible
+  const segEl = $('pend');
+  const cur = markIndexAt(f);
+  if (cur >= 0) {
+    const m = marks[cur];
+    segEl.innerHTML =
+      `<b>seg ${cur+1}/${marks.length}</b> f${m.a}–${m.b} (${m.b-m.a+1}fr) ` +
+      `<span style="color:${m.kind==='space'?'#3c96ff':'#ffaa28'}">${m.kind.toUpperCase()}</span>` +
+      ` &nbsp; now f${f} &nbsp; <span style="color:#7aa">← boundary ±1f</span>`;
+    segEl.style.display = 'block';
+  } else segEl.style.display = 'none';
+  $('hud').firstChild.nodeValue = tc(f) + ' ';
+  $('fr').textContent = 'f' + f;
+  const m = markAt(f);
+  const k = m ? m.kind : 'space';
+  if (followMarks) {
+    const want = (k === 'space') ? 'disc2' : 'disc1';
+    if (want !== showing) { showing = want; applyVis(); }
+  }
+  $('auto').textContent = k === 'space' ? 'SPACE (disc2)' : 'EARTH (disc1)';
+  $('auto').className = k === 'space' ? 's' : 'e';
+  $('show').textContent = showing;
+  $('show').className = showing === 'disc2' ? 's' : 'e';
+  const mismatch = (k === 'space') !== (showing === 'disc2');
+  $('warn').style.display = (!followMarks && mismatch) ? 'block' : 'none';
+  if (document.activeElement !== $('scrub'))
+    $('scrub').value = Math.round(1000 * f / (TOTAL - 1));
+  const box = $('marks');
+  for (const el of box.children) el.classList.toggle('now', +el.dataset.a <= f && f <= +el.dataset.b);
+  if (cur !== lastSeg) {
+    lastSeg = cur;
+    const nowEl = box.querySelector('.mk.now');
+    if (nowEl) nowEl.scrollIntoView({ block: 'nearest' });
+  }
+}
+// audio always comes from disc1, matching the master render (which muxes D1's
+// audio for the whole film).  Video visibility is what switches.
+function applyVis() {
+  A.classList.toggle('hidden', showing !== 'disc1');
+  B.classList.toggle('hidden', showing !== 'disc2');
+  A.muted = false;
+  B.muted = true;
+}
+function setShowing(d, quiet) {
+  showing = d;
+  followMarks = false;                 // manual override leaves follow mode
+  updateFollowBtn();
+  updateToggleBtn();
+  applyVis();
+  refresh();
+  if (!quiet) flash(d === 'disc2' ? 'showing disc2 — space (1.43, pillarboxed)'
+                                  : 'showing disc1 — Earth (2.39, letterboxed)');
+}
+function updateFollowBtn() {
+  const b = $('follow');
+  b.classList.toggle('on', followMarks);
+  b.textContent = followMarks ? 'Following marks (P to stop)' : 'Play as marked (P)';
+}
+
+// ---------- marks UI ----------------------------------------------------
+function drawMarks() {
+  const box = $('marks'); box.innerHTML = '';
+  marks.forEach((m, i) => {
+    const d = document.createElement('div');
+    d.className = 'mk'; d.dataset.a = m.a; d.dataset.b = m.b;
+    d.innerHTML = `<span class="num">${String(i+1).padStart(2,'0')}</span> ` +
+      `<b class="${m.kind==='space'?'s':'e'}">${m.kind==='space'?'SPACE':'EARTH'}</b> ` +
+      `${tc(m.a)} → ${tc(m.b)} <small>${m.b-m.a+1}fr</small> ` +
+      `<button data-i="${i}" data-act="go">go</button>` +
+      `<button data-i="${i}" data-act="flip">flip</button>` +
+      `<button data-i="${i}" data-act="merge">merge↓</button>`;
+    box.appendChild(d);
+  });
+  const ticks = $('ticks'); ticks.innerHTML = '';
+  for (const m of marks) {
+    const t = document.createElement('div'); t.className = 'tick';
+    t.style.left = (100 * m.a / TOTAL) + '%';
+    t.style.width = Math.max(1, 100 * (m.b - m.a + 1) / TOTAL) + '%';
+    t.style.background = m.kind === 'space' ? 'var(--space)' : 'var(--earth)';
+    ticks.appendChild(t);
+  }
+}
+$('marks').addEventListener('click', e => {
+  const row = e.target.closest('.mk');
+  const btn = e.target.closest('button');
+
+  if (btn) {                              // explicit per-row actions
+    const i = +btn.dataset.i;
+    if (btn.dataset.act === 'go') { jumpToSegment(i); }
+    else if (btn.dataset.act === 'merge') { jumpToSegment(i); mergeNext(); }
+    else { pushHistory(); marks[i].kind = marks[i].kind === 'space' ? 'earth' : 'space';
+           drawMarks(); refresh(); setStatus(); }
+    return;
+  }
+  if (row) {                              // click anywhere on the row
+    const i = [...row.parentNode.children].indexOf(row);
+    jumpToSegment(i);
+  }
+});
+
+function jumpToSegment(i) {
+  const m = marks[i];
+  if (!m) return;
+  stopReverse();
+  seekBoth(m.a);                          // exactly the first frame of the segment
+  if (!followMarks) {                     // preview the disc this segment will use
+    showing = (m.kind === 'space') ? 'disc2' : 'disc1';
+    applyVis(); updateToggleBtn();
+  }
+  drawMarks(); refresh();
+  flash(`seg ${i+1}/${marks.length} · ${m.kind.toUpperCase()} · ${tc(m.a)} (f${m.a})`);
+}
+
+// ---------- persistence --------------------------------------------------
+function serializeMarks() {
+  const lines = ['# Project Hail Mary hybrid — mark map. Generated by viewer.html',
+                 '# start_frame,end_frame,kind  (kind: earth=disc1, space=disc2)',
+                 'start_frame,end_frame,kind,note'];
+  for (const m of marks) lines.push(`${m.a},${m.b},${m.kind},`);
+  return lines.join('\n') + '\n';
+}
+function toCSV() { tidy(); drawMarks(); return serializeMarks(); }   // saving tidies
+function persistLocal() { try { localStorage.setItem('phm_marks', serializeMarks()); } catch (e) {} }
+function parseCSV(text) {
+  const out = [];
+  for (const raw of text.split(/\r?\n/)) {
+    const line = raw.trim();
+    if (!line || line.startsWith('#') || line.startsWith('start_frame')) continue;
+    const p = line.split(',');
+    const a = +p[0], b = +p[1], k = (p[2]||'').trim().toLowerCase();
+    if (!Number.isFinite(a) || !Number.isFinite(b)) continue;
+    if (k !== 'earth' && k !== 'space') continue;
+    out.push({ a: Math.min(a,b), b: Math.max(a,b), kind: k });
+  }
+  out.sort((x,y) => x.a - y.a);
+  return out;
+}
+async function loadMarks() {
+  let csv = null;
+  try { csv = localStorage.getItem(LS_CUR); } catch (e) {}
+  if (csv) {
+    const got = parseCSV(csv);
+    if (got.length) {
+      marks = got; fillGaps(); drawMarks();
+      setStatus(`restored ${got.length} segments from this browser`);
+      refreshSnaps();
+      return;
+    }
+  }
+  seedFromEDL(); drawMarks();
+  setStatus('new project · seeded from the EDL map');
+  refreshSnaps();
+}
+
+const LS_CUR = 'phm_marks_current';
+const LS_SNAPS = 'phm_marks_snapshots';
+const MAX_SNAPS = 30;
+
+function getSnaps() {
+  try { return JSON.parse(localStorage.getItem(LS_SNAPS) || '[]'); } catch (e) { return []; }
+}
+function putSnaps(list) {
+  try { localStorage.setItem(LS_SNAPS, JSON.stringify(list)); } catch (e) {}
+}
+function refreshSnaps() {
+  const sel = $('snaps');
+  const list = getSnaps();
+  sel.innerHTML = '';
+  if (!list.length) {
+    const o = document.createElement('option');
+    o.textContent = '(no saved versions yet)'; o.value = '';
+    sel.appendChild(o); return;
+  }
+  list.slice().reverse().forEach((sn, k) => {
+    const o = document.createElement('option');
+    o.value = String(list.length - 1 - k);
+    o.textContent = `${sn.name}  ·  ${(sn.csv.match(/\n/g) || []).length} segs`;
+    sel.appendChild(o);
+  });
+}
+function saveWorking() {
+  tidy(); drawMarks();
+  const csv = serializeMarks();
+  try { localStorage.setItem(LS_CUR, csv); }
+  catch (e) { flash('browser storage full'); setStatus('could not save'); return; }
+  let list = getSnaps();
+  const d = new Date();
+  const name = d.toISOString().slice(0, 16).replace('T', ' ');
+  if (!list.length || list[list.length - 1].csv !== csv) { list.push({ name, csv }); }
+  if (list.length > MAX_SNAPS) list = list.slice(-MAX_SNAPS);
+  putSnaps(list);
+  dirty = false;
+  setStatus(`saved in this browser · ${name}`);
+  flash(`saved · ${marks.length} segments`);
+  refreshSnaps();
+}
+function restoreSnap() {
+  const i = +$('snaps').value;
+  const list = getSnaps();
+  if (!list.length || !list[i]) { flash('nothing to restore'); return; }
+  const got = parseCSV(list[i].csv);
+  if (!got.length) { flash('that version is empty'); return; }
+  pushHistory();
+  marks = got; fillGaps(); drawMarks(); refresh();
+  setStatus(`restored ${list[i].name}`);
+  flash('restored');
+}
+function exportCSV() {
+  tidy(); drawMarks();
+  const csv = serializeMarks();
+  const blob = new Blob([csv], { type: 'text/csv' });
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = 'overrides.csv';
+  a.click();
+  flash('exported overrides.csv');
+}
+
+function setStatus(extra) {
+  persistLocal();
+  const n = marks.length, s = marks.filter(m => m.kind === 'space').length;
+  $('status').textContent = (dirty ? '● unsaved  ' : '') + `${n} marks (${s} space / ${n-s} earth)` +
+    (extra ? '  ·  ' + extra : '');
+}
+function flash(msg) {
+  const el = $('flash'); el.textContent = msg; el.style.display = 'block';
+  setTimeout(() => el.style.display = 'none', 1400);
+}
+
+// ---------- controls -----------------------------------------------------
+$('scrub').addEventListener('input', e => { stopReverse(); seekBoth(Math.round((TOTAL-1) * (+e.target.value/1000))); refresh(); });
+$('rev').onclick    = () => { revTimer ? stopReverse() : startReverse(); };
+$('play').onclick   = () => { stopReverse(); A.paused ? A.play() : A.pause(); };
+function updateToggleBtn() {
+  $('toggle').textContent = showing === 'disc2' ? 'Show disc1 / Earth (V)'
+                                                : 'Show disc2 / space (V)';
+}
+$('toggle').onclick = () => setShowing(showing === 'disc2' ? 'disc1' : 'disc2');
+$('follow').onclick = () => {
+  followMarks = !followMarks;
+  updateFollowBtn();
+  if (followMarks) { const m = markAt(frameOf(A.currentTime));
+                     showing = (m && m.kind === 'earth') ? 'disc1' : 'disc2'; applyVis(); }
+  refresh();
+};
+$('flip').onclick   = () => { const f = frameOf(A.currentTime), m = markAt(f);
+                              if (m) { pushHistory(); m.kind = m.kind === 'space' ? 'earth' : 'space';
+                                       drawMarks(); refresh(); setStatus(); } };
+$('save').onclick    = saveWorking;
+$('restore').onclick = restoreSnap;
+$('loadfile').onclick = () => $('file').click();
+$('file').addEventListener('change', e => {
+  const f = e.target.files && e.target.files[0]; if (!f) return;
+  const r = new FileReader();
+  r.onload = () => { const got = parseCSV(r.result);
+    if (got.length) { pushHistory(); marks = got; fillGaps(); drawMarks(); refresh();
+                      setStatus(`imported ${got.length} marks from ${f.name}`); flash('imported'); }
+    else flash('no marks found in that file'); };
+  r.readAsText(f);
+});
+$('copy').onclick    = exportCSV;
+$('reload').onclick = () => { if (confirm('discard your edits and reset to the EDL map?')) {
+                                history = []; seedFromEDL(); fillGaps(); drawMarks();
+                                setStatus('reset to EDL'); } };
+document.querySelectorAll('.sp').forEach(b => b.onclick = () => setRate(+b.dataset.r));
+const RATES = [0.05, 0.1, 0.25, 0.5, 1, 2, 4];
+function setRate(r) { rate = r; A.playbackRate = r; B.playbackRate = r;
+  document.querySelectorAll('.sp').forEach(b => b.classList.toggle('on', +b.dataset.r === r)); }
+function cycleRate(dir) {
+  let i = RATES.findIndex(r => Math.abs(r - rate) < 1e-6);
+  if (i < 0) i = 4;
+  setRate(RATES[Math.max(0, Math.min(RATES.length - 1, i + dir))]);
+}
+
+// ---------- keyboard -----------------------------------------------------
+document.addEventListener('keydown', e => {
+  if (e.target.tagName === 'TEXTAREA') { if (e.key === 'Escape') e.target.blur(); return; }
+  if (e.target.tagName === 'INPUT') { e.target.blur(); }   // range input must not eat shortcuts
+  const f = frameOf(A.currentTime);
+  if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') { e.preventDefault(); saveWorking(); return; }
+  switch (e.key) {
+    case ' ': e.preventDefault(); stopReverse(); A.paused ? A.play() : A.pause(); break;
+    case 'j': case 'J': startReverse(); break;
+    case 'k': case 'K': stopReverse(); A.pause(); break;
+    case 'l': case 'L': stopReverse(); A.play(); break;
+    case ',': case '<': e.preventDefault(); seekBoth(f - 1); break;
+    case '.': case '>': e.preventDefault(); seekBoth(f + 1); break;
+    case '-': case '_': cycleRate(-1); break;
+    case '=': case '+': cycleRate(+1); break;
+    case 'v': case 'V': setShowing(showing === 'disc2' ? 'disc1' : 'disc2'); break;
+    case 'p': case 'P': $('follow').click(); break;
+    case 'b': case 'B': splitAt(); break;
+    case 'f': case 'F': flipAt(); break;
+    case 's': case 'S': saveWorking(); break;
+    case 'c': case 'C': exportCSV(); break;
+    case '1': assignAt('earth'); break;
+    case '2': assignAt('space'); break;
+    case 'm': case 'M': mergeNext(); break;
+    case '[': e.preventDefault(); seekSeg(-1); break;
+    case ']': e.preventDefault(); seekSeg(+1); break;
+    case ',': case '<': e.preventDefault(); nudge(-1, e.shiftKey ? 10 : 1); break;
+    case '.': case '>': e.preventDefault(); nudge(+1, e.shiftKey ? 10 : 1); break;
+    case 'g': case 'G': { const v = prompt('goto  h:mm:ss'); if (v) { const p = v.split(':').map(Number);
+      const s2 = p.length===3 ? p[0]*3600+p[1]*60+p[2] : p.length===2 ? p[0]*60+p[1] : p[0];
+      stopReverse(); seekBoth(Math.round(s2*FPS)); } break; }
+    case 'ArrowLeft':  e.preventDefault(); stopReverse(); seekBoth(f - (e.shiftKey ? Math.round(FPS) : 1)); break;
+    case 'ArrowRight': e.preventDefault(); stopReverse(); seekBoth(f + (e.shiftKey ? Math.round(FPS) : 1)); break;
+    case 'g': case 'G': { const v = prompt('goto  h:mm:ss'); if (v) { const p = v.split(':').map(Number);
+      const s = p.length===3 ? p[0]*3600+p[1]*60+p[2] : p.length===2 ? p[0]*60+p[1] : p[0];
+      seekBoth(Math.round(s*FPS)); } break; }
+    case 'Backspace': e.preventDefault();
+      if (history.length) { marks = history.pop(); drawMarks(); refresh(); setStatus('undo'); } break;
+  }
+  refresh();
+});
+window.addEventListener('beforeunload', e => { if (dirty) { e.preventDefault(); e.returnValue = ''; } });
+
+// ---------- 16:9 reference box ------------------------------------------
+function layoutFrame() {
+  const st = $('stage'), fr = $('frame');
+  const W = st.clientWidth - 24, H = st.clientHeight - 24;
+  let w = Math.min(W, H * 16 / 9);
+  let h = w * 9 / 16;
+  if (h > H) { h = H; w = h * 16 / 9; }
+  fr.style.width = Math.floor(w) + 'px';
+  fr.style.height = Math.floor(h) + 'px';
+}
+window.addEventListener('resize', layoutFrame);
+
+document.addEventListener('click', e => {
+  const t = e.target;
+  if (t.tagName === 'INPUT' && t.type === 'range') return;   // keep dragging
+  if (t.tagName === 'BUTTON') t.blur();                      // space would re-click it
+});
+
+// ---------- boot ---------------------------------------------------------
+layoutFrame();
+showing = 'disc2'; applyVis(); updateFollowBtn(); updateToggleBtn();
+loadMarks().then(() => { setStatus(); refresh(); });
+</script>
+</body>
+</html>
